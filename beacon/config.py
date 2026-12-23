@@ -29,6 +29,8 @@ class Settings:
     max_upload_bytes: int = 2 * 1024 * 1024 * 1024
     host: str = "127.0.0.1"
     port: int = 8080
+    max_workers: int = 32
+    request_timeout_seconds: int = 30
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -52,12 +54,18 @@ class Settings:
         try:
             max_upload = int(os.environ.get("BEACON_MAX_UPLOAD_BYTES", str(2 * 1024 * 1024 * 1024)))
             port = int(os.environ.get("BEACON_PORT", "8080"))
+            max_workers = int(os.environ.get("BEACON_MAX_WORKERS", "32"))
+            request_timeout = int(os.environ.get("BEACON_REQUEST_TIMEOUT_SECONDS", "30"))
         except ValueError as exc:
-            raise ValueError("BEACON_MAX_UPLOAD_BYTES and BEACON_PORT must be integers") from exc
+            raise ValueError("BEACON_MAX_UPLOAD_BYTES, BEACON_PORT, BEACON_MAX_WORKERS, and BEACON_REQUEST_TIMEOUT_SECONDS must be integers") from exc
         if max_upload < 1 or max_upload > 20 * 1024 * 1024 * 1024:
             raise ValueError("BEACON_MAX_UPLOAD_BYTES must be between 1 byte and 20 GiB")
         if not 1 <= port <= 65535:
             raise ValueError("BEACON_PORT must be between 1 and 65535")
+        if not 1 <= max_workers <= 256:
+            raise ValueError("BEACON_MAX_WORKERS must be between 1 and 256")
+        if not 1 <= request_timeout <= 300:
+            raise ValueError("BEACON_REQUEST_TIMEOUT_SECONDS must be between 1 and 300")
 
         return cls(
             database_path=Path(os.environ.get("BEACON_DATABASE", "data/beacon.sqlite3")),
@@ -66,6 +74,8 @@ class Settings:
             max_upload_bytes=max_upload,
             host=os.environ.get("BEACON_HOST", "127.0.0.1"),
             port=port,
+            max_workers=max_workers,
+            request_timeout_seconds=request_timeout,
         )
 
     def prepare(self) -> None:
@@ -74,6 +84,8 @@ class Settings:
         self.media_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.media_dir.is_symlink():
             raise ValueError("BEACON_MEDIA_DIR must not be a symbolic link")
+        if self.database_path.is_symlink():
+            raise ValueError("BEACON_DATABASE must not be a symbolic link")
         try:
             os.chmod(self.database_path.parent, 0o700)
             os.chmod(self.media_dir, 0o700)
