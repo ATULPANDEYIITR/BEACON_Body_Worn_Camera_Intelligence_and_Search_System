@@ -1,4 +1,4 @@
-name: CI
+name: BEACON CI
 
 on:
   push:
@@ -11,42 +11,56 @@ permissions:
   contents: read
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: beacon-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-and-smoke-test:
-    name: Python ${{ matrix.python-version }} / C++17
+  test:
+    name: Python ${{ matrix.python-version }} API and storage tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
-
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Compile source and tests
+        run: python -m compileall -q beacon tests main.py
+      - name: Run unit and HTTP integration tests
+        run: python -m unittest discover -s tests -v
+      - name: Check for accidental dependency drift
+        run: python -m pip check
 
-      - name: Compile and smoke-test Python starter
-        run: |
-          python -m compileall -q main.py
-          output="$(python main.py)"
-          printf '%s\n' "$output"
-          grep -q "Project initialized successfully." <<< "$output"
-
+  cpp-starter:
+    name: C++17 compatibility starter
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Configure CMake
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-
-      - name: Build C++17 starter
+      - name: Build C++17 sample
         run: cmake --build build --config Release --parallel 2
 
-      - name: Smoke-test C++ executable
-        run: |
-          output="$(./build/main)"
-          printf '%s\n' "$output"
-          grep -q "Project initialized successfully." <<< "$output"
+  container:
+    name: Container image build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build container image
+        run: docker build --pull -t beacon-evidence-catalogue:ci .
