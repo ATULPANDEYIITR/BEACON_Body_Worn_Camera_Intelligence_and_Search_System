@@ -64,3 +64,26 @@ jobs:
           persist-credentials: false
       - name: Build container image
         run: docker build --pull -t beacon-evidence-catalogue:ci .
+      - name: Start the container and probe its health endpoint
+        run: |
+          set -euo pipefail
+          docker run -d --name beacon-ci-smoke --read-only --tmpfs /tmp:size=64m,mode=1777 \
+            --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 \
+            -p 127.0.0.1:18765:8080 \
+            -e 'BEACON_API_KEYS={"ci-test-admin-key-replace-this-32chars":"admin"}' \
+            -e BEACON_DATABASE=/tmp/beacon-smoke/beacon.sqlite3 \
+            -e BEACON_MEDIA_DIR=/tmp/beacon-smoke/media \
+            beacon-evidence-catalogue:ci
+          cleanup() {
+            docker logs beacon-ci-smoke || true
+            docker rm -f beacon-ci-smoke || true
+          }
+          trap cleanup EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:18765/healthz; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "BEACON container did not become healthy"
+          exit 1
