@@ -8,10 +8,12 @@ All notable repository changes are documented here.
 - Added bearer API keys with viewer, investigator, and admin roles.
 - Added media ingestion, SHA-256 integrity manifests, immutable sealed media, and audit-chain verification.
 - Added strict JSON and query parameter validation, including duplicate input rejection.
+- Added fail-closed API key configuration and validation for duplicate, short, or malformed secrets.
 - Added storage and HTTP integration tests.
 - Added a non-root container image, hardened local Compose configuration, and environment example.
 - Expanded README, API, security, and progress documentation.
-- Updated CI to test Python 3.11-3.13, build the C++17 compatibility sample, and build the container image.
+- Updated CI to test Python 3.11-3.13, build the C++17 compatibility sample, build the container image, and launch it for an HTTP health probe.
+- Expanded the automated suite to 16 tests across the API, configuration, and evidence store.
 
 ## Initial repository state
 
