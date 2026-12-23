@@ -345,7 +345,7 @@ def update_evidence(settings: Settings, evidence_id: str, payload: Any, actor: s
 def _validate_media_signature(content_type: str, prefix: bytes) -> None:
     """Reject obvious media-type mismatches without pretending to decode video."""
     if content_type == "video/webm":
-        valid = prefix.startswith(b"\\x1a\\x45\\xdf\\xa3") and b"webm" in prefix[:128]
+        valid = prefix.startswith(b"\x1a\x45\xdf\xa3") and b"webm" in prefix[:128]
     elif content_type == "video/quicktime":
         valid = len(prefix) >= 12 and prefix[4:8] == b"ftyp" and prefix[8:12] == b"qt  "
     else:  # video/mp4
