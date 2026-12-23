@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  build-and-smoke-test:
+    name: Python ${{ matrix.python-version }} / C++17
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Compile and smoke-test Python starter
+        run: |
+          python -m compileall -q main.py
+          output="$(python main.py)"
+          printf '%s\n' "$output"
+          grep -q "Project initialized successfully." <<< "$output"
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build C++17 starter
+        run: cmake --build build --config Release --parallel 2
+
+      - name: Smoke-test C++ executable
+        run: |
+          output="$(./build/main)"
+          printf '%s\n' "$output"
+          grep -q "Project initialized successfully." <<< "$output"
