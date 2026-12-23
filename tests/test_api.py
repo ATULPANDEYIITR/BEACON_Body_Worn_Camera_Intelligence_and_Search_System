@@ -67,7 +67,7 @@ class ApiTests(unittest.TestCase):
         evidence_id = json.loads(body)["id"]
 
         status, _, body = self.request("PUT", f"/api/v1/evidence/{evidence_id}/media", INVESTIGATOR,
-                                       b"fake-mp4-test-bytes", "video/mp4")
+                                       b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x00test-mp4-bytes", "video/mp4")
         self.assertEqual(status, 201, body)
         self.assertEqual(json.loads(body)["status"], "available")
 
@@ -78,7 +78,7 @@ class ApiTests(unittest.TestCase):
         status, headers, body = self.request("GET", f"/api/v1/evidence/{evidence_id}/media", VIEWER)
         self.assertEqual(status, 200)
         self.assertEqual(headers.get_content_type(), "video/mp4")
-        self.assertEqual(body, b"fake-mp4-test-bytes")
+        self.assertEqual(body, b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x00test-mp4-bytes")
 
         status, _, body = self.request("POST", "/api/v1/evidence", VIEWER,
                                        json.dumps(payload).encode())
