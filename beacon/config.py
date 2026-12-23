@@ -11,6 +11,16 @@ from pathlib import Path
 VALID_ROLES = {"viewer", "investigator", "admin"}
 
 
+def _reject_duplicate_keys(pairs):
+    """Reject duplicate JSON keys in operator-supplied configuration."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate API key in BEACON_API_KEYS")
+        result[key] = value
+    return result
+
+
 @dataclass(frozen=True)
 class Settings:
     database_path: Path
@@ -26,15 +36,15 @@ class Settings:
         if not raw_keys:
             raise ValueError("BEACON_API_KEYS must contain a JSON object of API keys and roles")
         try:
-            decoded = json.loads(raw_keys)
-        except json.JSONDecodeError as exc:
-            raise ValueError("BEACON_API_KEYS must be valid JSON") from exc
+            decoded = json.loads(raw_keys, object_pairs_hook=_reject_duplicate_keys)
+        except ValueError as exc:
+            raise ValueError("BEACON_API_KEYS must be valid JSON without duplicate keys") from exc
         if not isinstance(decoded, dict) or not decoded:
             raise ValueError("BEACON_API_KEYS must be a non-empty JSON object")
         keys: dict[str, str] = {}
         for token, role in decoded.items():
-            if not isinstance(token, str) or len(token) < 24:
-                raise ValueError("Every API key must be a string of at least 24 characters")
+            if not isinstance(token, str) or len(token) < 24 or token != token.strip() or any(ord(c) < 33 or ord(c) == 127 for c in token):
+                raise ValueError("Every API key must be at least 24 characters with no surrounding whitespace or control characters")
             if not isinstance(role, str) or role not in VALID_ROLES:
                 raise ValueError(f"API key roles must be one of: {', '.join(sorted(VALID_ROLES))}")
             keys[token] = role
