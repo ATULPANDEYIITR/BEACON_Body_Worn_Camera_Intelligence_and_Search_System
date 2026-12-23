@@ -18,7 +18,7 @@ The server creates the evidence ID. Clients cannot choose IDs or submit storage 
 }
 ~~~
 
-A successful creation returns HTTP 201 and a record with a 32-character lowercase hexadecimal id and status pending. Timestamps are normalised to UTC. The following fields cannot be changed after creation: case_id, camera_id, and recorded_at.
+A successful creation returns HTTP 201 and a record with a 32-character lowercase hexadecimal id and status pending. Timestamps are normalised to UTC and stored at fixed microsecond precision. Existing schema-v1 timestamps are migrated to that format to preserve chronological string ordering. The following fields cannot be changed after creation: case_id, camera_id, and recorded_at.
 
 ## Routes and permissions
 
@@ -56,7 +56,7 @@ Search values are passed as SQL parameters. Text search covers the record ID, ca
 
 ## Media ingestion contract
 
-PUT /api/v1/evidence/{id}/media accepts a raw request body. Supply Content-Length and one exact media content type: video/mp4, video/webm, or video/quicktime. Chunked transfer encoding and compressed request bodies are not supported. The configured maximum applies before the file is written. The server streams the body in bounded chunks, checks for premature EOF, calculates SHA-256, writes a private temporary file, then atomically finalises the media object and seals the record. The upload is not a media decoder: the client-provided content type is an allowlisted declaration, not proof that the file's internal codec/container is valid.
+PUT /api/v1/evidence/{id}/media accepts a raw request body. Supply Content-Length and one exact media content type: video/mp4, video/webm, or video/quicktime. Chunked transfer encoding and compressed request bodies are not supported. The configured maximum applies before the file is written. The server streams the body in bounded chunks, checks for premature EOF, verifies the initial MP4/WebM/QuickTime container signature against the declared type, calculates SHA-256, writes a private temporary file, then atomically finalises the media object and seals the record. Signature checks reject obvious mismatches; they do not parse codecs, validate the complete container, scan for malware, or provide forensic validation.
 
 ## Error response
 
