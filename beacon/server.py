@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import BoundedSemaphore
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
@@ -28,6 +29,33 @@ from .store import (
 EVIDENCE_PATH = re.compile(r"^/api/v1/evidence/([0-9a-f]{32})(?:/(media|manifest))?$")
 MAX_JSON_BYTES = 64 * 1024
 ROLE_LEVEL = {"viewer": 1, "investigator": 2, "admin": 3}
+
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Bound active request threads to limit connection-driven resource growth."""
+
+    request_queue_size = 64
+    daemon_threads = True
+
+    def __init__(self, server_address, request_handler, *, max_workers: int):
+        self._worker_slots = BoundedSemaphore(max_workers)
+        super().__init__(server_address, request_handler)
+
+    def process_request(self, request, client_address):
+        if not self._worker_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._worker_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_slots.release()
 
 
 def _reject_constant(value: str):
@@ -68,6 +96,10 @@ class BeaconHandler(BaseHTTPRequestHandler):
     @property
     def settings(self) -> Settings:
         return self.server.settings  # type: ignore[attr-defined]
+
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(self.settings.request_timeout_seconds)
 
     def log_message(self, format: str, *args) -> None:
         # Avoid writing request paths, case identifiers, query strings, or credentials to logs.
@@ -115,7 +147,7 @@ class BeaconHandler(BaseHTTPRequestHandler):
             raise BeaconError(401, "unauthorized", "The supplied API key is not valid")
         if ROLE_LEVEL[matched_role] < ROLE_LEVEL[minimum_role]:
             raise BeaconError(403, "forbidden", "This API key does not have permission for the requested operation")
-        return hashlib.sha256(matched_token.encode("utf-8")).hexdigest()[:16]
+        return hashlib.sha256(matched_token.encode("utf-8")).hexdigest()[:32]
 
     def _json_body(self) -> dict:
         if self.headers.get("Transfer-Encoding"):
@@ -241,6 +273,9 @@ class BeaconHandler(BaseHTTPRequestHandler):
             self._error(exc)
         except (BrokenPipeError, ConnectionResetError):
             return
+        except TimeoutError:
+            self.close_connection = True
+            return
         except Exception:
             self.close_connection = True
             print("BEACON request failed; details withheld from client", file=sys.stderr)
@@ -269,11 +304,12 @@ class BeaconHandler(BaseHTTPRequestHandler):
         self._send_json(code, {"error": {"code": "http_error", "message": message or "The request could not be processed"}})
 
 
-def create_server(settings: Settings) -> ThreadingHTTPServer:
+def create_server(settings: Settings) -> BoundedThreadingHTTPServer:
     initialize_database(settings)
-    server = ThreadingHTTPServer((settings.host, settings.port), BeaconHandler)
+    server = BoundedThreadingHTTPServer(
+        (settings.host, settings.port), BeaconHandler, max_workers=settings.max_workers
+    )
     server.settings = settings  # type: ignore[attr-defined]
-    server.daemon_threads = True
     return server
 
 
