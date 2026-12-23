@@ -13,14 +13,14 @@ Evidence metadata may contain case references, camera identifiers, capture times
 - Bearer API keys with viewer, investigator, and admin roles.
 - Minimum 24-character configured keys; no default key is generated or accepted.
 - Token values are not written to application audit records or request logs. Audit records use a truncated SHA-256 key fingerprint.
-- Request body and upload size limits; strict metadata field validation; allowlisted media content types; bounded upload chunks.
+- Request body and upload size limits; strict metadata field validation; allowlisted media content types; initial container-signature checks; bounded upload chunks.
 - Parameterised SQL queries and bounded search pagination.
 - Strict JSON/query input handling, including duplicate-key and duplicate-parameter rejection.
 - Server-generated evidence identifiers and storage filenames; no client-controlled filesystem paths or original filenames.
 - Private data directories and best-effort restrictive POSIX file permissions; media upload through a temporary file and atomic finalisation.
 - Media byte-count and SHA-256 verification before download and manifest export; media opened without following symlinks where the platform supports O_NOFOLLOW.
-- Append-only audit table triggers and a SHA-256 hash chain over audit events.
-- Security response headers, no browser CORS allowance, no-store caching, and generic internal error responses.
+- Append-only audit table triggers and a SHA-256 hash chain over audit events. SQLite write transactions are serialized so concurrent audit appenders cannot race on the previous hash.
+- Security response headers, no browser CORS allowance, no-store caching, generic internal errors, configurable socket timeouts, and a bounded request-worker pool.
 - Evidence deletion and replacement of sealed media are disabled through the HTTP API.
 
 ## Important limitations
@@ -30,8 +30,8 @@ Evidence metadata may contain case references, camera identifiers, capture times
 3. SQLite and media are not encrypted by BEACON. Use encrypted storage volumes and encrypted, access-controlled backups.
 4. The hash chain detects accidental or unsophisticated changes when verified against a previously trusted digest. A privileged attacker with write access to the database can alter the full database and recompute the chain. The application does not sign records or anchor audit digests externally.
 5. There is no built-in retention scheduler, immutable object storage, multi-site replication, backup orchestration, or disaster-recovery automation. Validate backup and restore procedures before operational use.
-6. File type is based on the declared HTTP content type. No malware scanning, codec parsing, transcoding, or forensic validation is performed.
-7. SQLite and a single local filesystem target a modest single-host workload. No multi-node storage, distributed locking, or load-balancing protocol is included.
+6. The initial container signature is checked against the declared HTTP content type, but no malware scanning, codec parsing, full container validation, transcoding, or forensic validation is performed.
+7. SQLite and a single local filesystem target a modest single-host workload. The worker limit caps local request concurrency but is not horizontal scaling. No multi-node storage, distributed locking across hosts, or load-balancing protocol is included.
 8. BEACON does not implement legal hold, disclosure approval, case-management integration, evidentiary admissibility rules, privacy review, or automated retention. These are organisational controls.
 
 ## Required pre-production checklist
