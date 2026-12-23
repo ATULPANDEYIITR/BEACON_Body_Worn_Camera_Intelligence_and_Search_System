@@ -45,3 +45,16 @@ Makefile
 *.so
 *.a
 *.out
+
+# SQLite sidecar and alternative database names
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.db-shm
+*.db-wal
+
+# Interrupted evidence uploads and local runtime data
+.beacon-upload-*
+data/
+recordings/
+evidence/
