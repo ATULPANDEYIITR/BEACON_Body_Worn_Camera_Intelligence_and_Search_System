@@ -46,11 +46,7 @@ See [API reference](docs/API.md), [security model](docs/SECURITY_MODEL.md), [del
 Generate fresh keys and start the API:
 
 ~~~powershell
-$keys = @{}
-$keys[[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) -replace '[+/=]', ''] = "admin"
-$keys[[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) -replace '[+/=]', ''] = "investigator"
-$keys[[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) -replace '[+/=]', ''] = "viewer"
-$env:BEACON_API_KEYS = $keys | ConvertTo-Json -Compress
+$env:BEACON_API_KEYS = (python -c "import json,secrets; print(json.dumps({secrets.token_urlsafe(32): role for role in ('admin','investigator','viewer')}))")
 $env:BEACON_DATABASE = "data/beacon.sqlite3"
 $env:BEACON_MEDIA_DIR = "data/media"
 python -m beacon
