@@ -7,19 +7,20 @@ BEACON is a controlled evidence catalogue for body-worn camera recordings. It st
 
 ## Scope and safety boundary
 
-BEACON focuses on evidence handling and retrieval. It does not provide facial recognition, biometric identification, person re-identification, emotion inference, intent inference, or automated suspicion/risk scoring. Media uploads are stored as submitted; the service does not decode, transcode, or forensic-validate video containers.
+BEACON focuses on evidence handling and retrieval. It does not provide facial recognition, biometric identification, person re-identification, emotion inference, intent inference, or automated suspicion/risk scoring. Uploads receive a basic container-signature check and SHA-256 integrity hashing; BEACON does not decode, transcode, scan, or forensic-validate video.
 
 ## Current capabilities
 
 - Create evidence records with case ID, camera ID, capture time, title, description, location, and tags.
-- Normalize timezone-aware capture timestamps to UTC.
-- Upload MP4, WebM, or QuickTime media with configurable size limits.
+- Normalize timezone-aware capture timestamps to UTC while preserving fractional seconds to microsecond precision. Existing schema-v1 databases are migrated to fixed microsecond timestamps.
+- Upload MP4, WebM, or QuickTime media with configurable size limits and basic container-signature matching.
 - Stream uploads to private temporary files, calculate SHA-256, and atomically seal the evidence record.
 - Prevent media replacement and evidence deletion through the API.
 - Search by case, camera, date range, tag, status, and text.
 - Enforce viewer, investigator, and administrator roles using configured bearer API keys.
 - Verify media size and SHA-256 before download or manifest export.
-- Record evidence access and changes in an append-only audit table with a SHA-256 hash chain.
+- Record evidence access and changes in an append-only audit table with a SHA-256 hash chain; serialized SQLite writer transactions prevent concurrent audit-chain append races.
+- Bound active request threads and socket read timeouts to limit resource growth from idle or excessive connections.
 - Run locally with Python or as a non-root Docker container.
 
 ## Architecture
@@ -42,10 +43,14 @@ See [API reference](docs/API.md), [security model](docs/SECURITY_MODEL.md), [del
 
 ### Windows PowerShell
 
-Set distinct test-only keys of at least 24 characters, then start the API:
+Generate fresh keys and start the API:
 
 ~~~powershell
-$env:BEACON_API_KEYS = '{"local-admin-key-replace-this-32chars":"admin","local-investigator-key-replace-32chars":"investigator","local-viewer-key-replace-this-32chars":"viewer"}'
+$keys = @{}
+$keys[[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) -replace '[+/=]', ''] = "admin"
+$keys[[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) -replace '[+/=]', ''] = "investigator"
+$keys[[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) -replace '[+/=]', ''] = "viewer"
+$env:BEACON_API_KEYS = $keys | ConvertTo-Json -Compress
 $env:BEACON_DATABASE = "data/beacon.sqlite3"
 $env:BEACON_MEDIA_DIR = "data/media"
 python -m beacon
@@ -54,7 +59,7 @@ python -m beacon
 ### Linux or macOS
 
 ~~~bash
-export BEACON_API_KEYS='{"local-admin-key-replace-this-32chars":"admin","local-investigator-key-replace-32chars":"investigator","local-viewer-key-replace-this-32chars":"viewer"}'
+export BEACON_API_KEYS="$(python3 -c 'import json,secrets; print(json.dumps({secrets.token_urlsafe(32): role for role in ["admin", "investigator", "viewer"]}))')"
 export BEACON_DATABASE="data/beacon.sqlite3"
 export BEACON_MEDIA_DIR="data/media"
 python3 -m beacon
@@ -146,6 +151,8 @@ Full endpoint details, permissions, query filters, limits, and error responses a
 | BEACON_DATABASE | data/beacon.sqlite3 | SQLite database path |
 | BEACON_MEDIA_DIR | data/media | Private media directory |
 | BEACON_MAX_UPLOAD_BYTES | 2147483648 | Maximum upload size, from 1 byte to 20 GiB |
+| BEACON_MAX_WORKERS | 32 | Maximum simultaneous request threads, from 1 to 256. Excess connections are closed. |
+| BEACON_REQUEST_TIMEOUT_SECONDS | 30 | Socket read timeout, from 1 to 300 seconds. |
 
 Generate distinct random API keys:
 
@@ -174,7 +181,7 @@ python -m compileall -q beacon tests main.py
 python -m unittest discover -s tests -v
 ~~~
 
-The suite covers evidence creation, validation, timestamp normalization, search, role enforcement, media ingestion, integrity verification, tampering detection, upload cleanup, audit-chain integrity, duplicate query parameters, and duplicate JSON keys.
+The 22-test suite covers evidence creation, validation, microsecond timestamp preservation and schema migration, search, role enforcement, media ingestion and signature matching, integrity verification, tampering detection, upload cleanup, concurrent audit-chain writes, worker configuration, duplicate query parameters, and duplicate JSON keys.
 
 GitHub Actions runs the suite on Python 3.11, 3.12, and 3.13, builds the C++17 compatibility sample, and builds the Docker image.
 
@@ -190,7 +197,8 @@ Evidence deletion and media replacement are disabled through the API. Retention,
 - Static API keys do not provide SSO, MFA, named-user identity, device posture, or automated rotation.
 - SQLite and stored media are not encrypted by the application.
 - The audit hash chain is not a tamper-proof external ledger. A privileged database attacker can rewrite the database and recompute the chain.
-- Media content types are allowlisted declarations; video codecs and containers are not decoded or scanned.
+- Initial media container signatures are checked against the declared content type, but video codecs and full container structures are not decoded, scanned, or forensically validated.
+- The request worker count and socket timeout are bounded, but this does not replace rate limiting or an upstream reverse proxy.
 - No malware scanning, retention automation, immutable object storage, distributed deployment, or disaster-recovery orchestration is included.
 - The embedded Python HTTP server is suitable for controlled development and evaluation, not direct public production exposure.
 
@@ -203,7 +211,7 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) before deploying. A SHA-25
 - **401 Unauthorized:** Check the bearer token and ensure it exactly matches a configured key.
 - **403 Forbidden:** Use a key with the investigator or admin role required by the endpoint.
 - **413 Upload too large:** Increase BEACON_MAX_UPLOAD_BYTES only after reviewing storage capacity and operational policy.
-- **415 Unsupported media type:** Use video/mp4, video/webm, or video/quicktime for uploads.
+- **415 Unsupported media type:** Use video/mp4, video/webm, or video/quicktime and ensure the file begins with the matching container signature.
 - **500 Integrity error:** Treat this as an evidence integrity incident. Preserve the database and media files for investigation; do not overwrite or re-upload the sealed object.
 - **Docker cannot start:** Confirm .env exists and Docker Compose is available. Inspect docker compose logs beacon.
 
