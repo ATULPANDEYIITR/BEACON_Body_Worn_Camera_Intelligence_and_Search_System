@@ -1,12 +1,14 @@
 import hashlib
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 
 from beacon.config import Settings
 from beacon.store import (
     BeaconError,
+    append_audit,
     audit_status,
     create_evidence,
     evidence_manifest,
@@ -43,10 +45,47 @@ class StoreTests(unittest.TestCase):
 
     def test_create_normalizes_timestamp_and_tags(self):
         item = self.create()
-        self.assertEqual(item["recorded_at"], "2026-12-22T08:35:00Z")
+        self.assertEqual(item["recorded_at"], "2026-12-22T08:35:00.000000Z")
         self.assertEqual(item["tags"], ["interview", "scene"])
         self.assertEqual(item["status"], "pending")
         self.assertNotIn("media_path", item)
+
+    def test_preserves_fractional_capture_timestamp(self):
+        payload = dict(self.payload, recorded_at="2026-12-22T14:05:00.123456+05:30")
+        item = create_evidence(self.settings, payload, "actor")
+        self.assertEqual(item["recorded_at"], "2026-12-22T08:35:00.123456Z")
+
+    def test_schema_v1_timestamp_migration_is_safe(self):
+        item = self.create()
+        with database(self.settings) as conn:
+            conn.execute("UPDATE evidence SET recorded_at = ? WHERE id = ?",
+                         ("2026-12-22T08:35:00Z", item["id"]))
+            conn.execute("PRAGMA user_version = 1")
+        initialize_database(self.settings)
+        with database(self.settings) as conn:
+            row = conn.execute("SELECT recorded_at FROM evidence WHERE id = ?", (item["id"],)).fetchone()
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+        self.assertEqual(row["recorded_at"], "2026-12-22T08:35:00.000000Z")
+        self.assertEqual(version, 2)
+
+    def test_concurrent_audit_writers_keep_a_valid_chain(self):
+        def write_event(index):
+            with database(self.settings) as conn:
+                append_audit(conn, "test.concurrent", None, f"actor-{index}", {"sequence": index})
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            list(pool.map(write_event, range(30)))
+        status = audit_status(self.settings, "admin-fingerprint")
+        self.assertTrue(status["valid"])
+        self.assertGreaterEqual(status["event_count"], 31)
+
+    def test_rejects_declared_video_type_that_does_not_match_bytes(self):
+        item = self.create()
+        body = b"not actually a webm file"
+        with self.assertRaises(BeaconError) as caught:
+            upload_media(self.settings, item["id"], "video/webm", len(body), BytesIO(body), "actor")
+        self.assertEqual(caught.exception.code, "media_signature_mismatch")
+        self.assertEqual(list(self.settings.media_dir.iterdir()), [])
 
     def test_rejects_timestamp_without_timezone(self):
         payload = dict(self.payload, recorded_at="2026-12-22T14:05:00")
@@ -77,7 +116,7 @@ class StoreTests(unittest.TestCase):
 
     def test_upload_hash_manifest_and_no_replacement(self):
         item = self.create()
-        body = b"BEACON test video bytes\x00\x01"
+        body = b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x00BEACON test video bytes\x00\x01"
         sealed = upload_media(self.settings, item["id"], "video/mp4", len(body), BytesIO(body), "actor")
         self.assertEqual(sealed["status"], "available")
         self.assertEqual(sealed["media_sha256"], hashlib.sha256(body).hexdigest())
@@ -96,7 +135,7 @@ class StoreTests(unittest.TestCase):
         item = self.create()
         with self.assertRaises(BeaconError):
             upload_media(self.settings, item["id"], "application/octet-stream", 4, BytesIO(b"data"), "actor")
-        body = b"video"
+        body = b"\x1a\x45\xdf\xa3\x00\x00\x00\x00\x42\x82\x84webm"
         upload_media(self.settings, item["id"], "video/webm", len(body), BytesIO(body), "actor")
         path = next(self.settings.media_dir.glob("*.webm"))
         path.write_bytes(b"tampered")
