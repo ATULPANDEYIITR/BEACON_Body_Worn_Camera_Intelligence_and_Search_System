@@ -17,7 +17,7 @@ from typing import BinaryIO, Any
 
 from .config import Settings
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 ZERO_HASH = "0" * 64
 MEDIA_TYPES = {
     "video/mp4": ".mp4",
@@ -46,9 +46,12 @@ def connect(settings: Settings) -> sqlite3.Connection:
 
 
 @contextmanager
-def database(settings: Settings):
+def database(settings: Settings, *, immediate: bool = True):
+    """Open a transaction; serialize writers that append to the global audit chain."""
     conn = connect(settings)
     try:
+        if immediate:
+            conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.commit()
     except Exception:
@@ -60,10 +63,10 @@ def database(settings: Settings):
 
 def initialize_database(settings: Settings) -> None:
     settings.prepare()
-    with database(settings) as conn:
+    with database(settings, immediate=False) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         current = conn.execute("PRAGMA user_version").fetchone()[0]
-        if current not in (0, SCHEMA_VERSION):
+        if current not in (0, 1, SCHEMA_VERSION):
             raise RuntimeError(f"Database schema {current} is not supported by this version")
         conn.executescript(
             """
@@ -115,6 +118,13 @@ def initialize_database(settings: Settings) -> None:
             END;
             """
         )
+        # Schema v2 uses fixed microsecond precision so ISO-8601 text order is chronological.
+        if current < 2:
+            legacy_rows = conn.execute("SELECT id, recorded_at FROM evidence").fetchall()
+            for legacy in legacy_rows:
+                normalized = canonical_timestamp(legacy["recorded_at"])
+                conn.execute("UPDATE evidence SET recorded_at = ? WHERE id = ?",
+                             (normalized, legacy["id"]))
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     try:
         os.chmod(settings.database_path, 0o600)
@@ -123,7 +133,7 @@ def initialize_database(settings: Settings) -> None:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def canonical_timestamp(value: Any, field: str = "recorded_at") -> str:
@@ -135,7 +145,7 @@ def canonical_timestamp(value: Any, field: str = "recorded_at") -> str:
         raise BeaconError(400, "invalid_timestamp", f"{field} must be a valid ISO 8601 timestamp") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise BeaconError(400, "timezone_required", f"{field} must include a timezone")
-    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def _clean_text(value: Any, field: str, maximum: int, *, required: bool = False) -> str:
@@ -332,6 +342,19 @@ def update_evidence(settings: Settings, evidence_id: str, payload: Any, actor: s
         return _row_to_evidence(conn, updated)
 
 
+def _validate_media_signature(content_type: str, prefix: bytes) -> None:
+    """Reject obvious media-type mismatches without pretending to decode video."""
+    if content_type == "video/webm":
+        valid = prefix.startswith(b"\\x1a\\x45\\xdf\\xa3") and b"webm" in prefix[:128]
+    elif content_type == "video/quicktime":
+        valid = len(prefix) >= 12 and prefix[4:8] == b"ftyp" and prefix[8:12] == b"qt  "
+    else:  # video/mp4
+        valid = len(prefix) >= 12 and prefix[4:8] == b"ftyp" and prefix[8:12] != b"qt  "
+    if not valid:
+        raise BeaconError(415, "media_signature_mismatch",
+                          "The uploaded bytes do not match the declared video container type")
+
+
 def upload_media(
     settings: Settings,
     evidence_id: str,
@@ -347,7 +370,7 @@ def upload_media(
         raise BeaconError(400, "invalid_content_length", "A positive Content-Length is required")
     if content_length > settings.max_upload_bytes:
         raise BeaconError(413, "upload_too_large", "The media upload exceeds BEACON_MAX_UPLOAD_BYTES")
-    with database(settings) as conn:
+    with database(settings, immediate=False) as conn:
         existing = conn.execute("SELECT status FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
     if existing is None:
         raise BeaconError(404, "not_found", "Evidence record not found")
@@ -356,6 +379,7 @@ def upload_media(
 
     descriptor, temporary_name = tempfile.mkstemp(prefix=".beacon-upload-", dir=settings.media_dir)
     digest = hashlib.sha256()
+    prefix = bytearray()
     written = 0
     try:
         try:
@@ -369,7 +393,10 @@ def upload_media(
                     raise BeaconError(400, "incomplete_upload", "The request body ended before Content-Length bytes were received")
                 output.write(chunk)
                 digest.update(chunk)
+                if len(prefix) < 128:
+                    prefix.extend(chunk[:128 - len(prefix)])
                 written += len(chunk)
+            _validate_media_signature(content_type.lower().split(";", 1)[0].strip(), bytes(prefix))
             output.flush()
             os.fsync(output.fileno())
         media_hash = digest.hexdigest()
@@ -378,7 +405,6 @@ def upload_media(
         installed = False
         try:
             with database(settings) as conn:
-                conn.execute("BEGIN IMMEDIATE")
                 current = conn.execute("SELECT status FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
                 if current is None:
                     raise BeaconError(404, "not_found", "Evidence record not found")
