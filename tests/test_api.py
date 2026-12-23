@@ -96,6 +96,20 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("invalid_json", json.loads(body)["error"]["code"])
 
+    def test_duplicate_query_parameters_are_rejected(self):
+        status, _, body = self.request(
+            "GET", "/api/v1/evidence?case_id=CASE-ONE&case_id=CASE-TWO", VIEWER
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)["error"]["code"], "duplicate_query_parameter")
+
+    def test_duplicate_json_keys_are_rejected(self):
+        body = (b'{"case_id":"CASE-ONE","case_id":"CASE-TWO",'
+                b'"camera_id":"CAM-001","recorded_at":"2026-12-22T10:00:00Z"}')
+        status, _, response = self.request("POST", "/api/v1/evidence", INVESTIGATOR, body)
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(response)["error"]["code"], "invalid_json")
+
 
 if __name__ == "__main__":
     unittest.main()
