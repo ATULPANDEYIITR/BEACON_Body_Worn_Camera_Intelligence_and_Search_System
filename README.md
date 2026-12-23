@@ -65,13 +65,17 @@ By default, the server listens only on 127.0.0.1:8080. Stop it with Ctrl+C. The 
 ## Quick start: Docker Compose
 
 1. Copy the example environment file to .env.
-2. Replace all three sample API keys with new random values of at least 24 characters.
+2. Generate distinct random keys and replace the empty BEACON_API_KEYS value in .env with the generated line.
 3. Build and start the service:
 
 ~~~powershell
 Copy-Item .env.example .env
+python -c "import json,secrets; print('BEACON_API_KEYS='+json.dumps({secrets.token_urlsafe(32):r for r in ['admin','investigator','viewer']}))"
+# Paste the generated BEACON_API_KEYS=... line into .env using a text editor.
 docker compose up --build -d
 ~~~
+
+The example file intentionally contains an empty key map. BEACON will refuse to start until you configure real random keys. Do not copy known or example credentials into a deployed environment.
 
 Check service health:
 
