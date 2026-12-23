@@ -34,6 +34,33 @@ def _reject_constant(value: str):
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
+def _reject_duplicate_keys(pairs):
+    """Reject ambiguous JSON objects instead of silently keeping the last value."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON object key")
+        result[key] = value
+    return result
+
+
+def _query_parameters(raw_query: str, allowed: set[str]) -> dict[str, str]:
+    try:
+        parsed = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True)
+    except ValueError as exc:
+        raise BeaconError(400, "invalid_query_string", "The query string is malformed") from exc
+    unknown = sorted(set(parsed) - allowed)
+    if unknown:
+        raise BeaconError(400, "unknown_query_parameters", f"Unsupported query parameters: {', '.join(unknown)}")
+    repeated = sorted(key for key, values in parsed.items() if len(values) != 1)
+    if repeated:
+        raise BeaconError(400, "duplicate_query_parameter", f"Query parameters must appear once: {', '.join(repeated)}")
+    blank = sorted(key for key, values in parsed.items() if not values[0].strip())
+    if blank:
+        raise BeaconError(400, "empty_query_parameter", f"Query parameters cannot be empty: {', '.join(blank)}")
+    return {key: values[0] for key, values in parsed.items()}
+
+
 class BeaconHandler(BaseHTTPRequestHandler):
     server_version = "BEACON"
     sys_version = ""
@@ -91,6 +118,11 @@ class BeaconHandler(BaseHTTPRequestHandler):
         return hashlib.sha256(matched_token.encode("utf-8")).hexdigest()[:16]
 
     def _json_body(self) -> dict:
+        if self.headers.get("Transfer-Encoding"):
+            raise BeaconError(415, "unsupported_transfer_encoding", "Transfer-Encoding is not supported")
+        content_encoding = self.headers.get("Content-Encoding", "identity").strip().lower()
+        if content_encoding not in {"", "identity"}:
+            raise BeaconError(415, "unsupported_content_encoding", "Compressed request bodies are not supported")
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":
             raise BeaconError(415, "unsupported_media_type", "Content-Type must be application/json")
@@ -104,7 +136,8 @@ class BeaconHandler(BaseHTTPRequestHandler):
         if len(raw) != length:
             raise BeaconError(400, "incomplete_request", "The request body is incomplete")
         try:
-            decoded = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+            decoded = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant,
+                                  object_pairs_hook=_reject_duplicate_keys)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise BeaconError(400, "invalid_json", "The request body must contain valid UTF-8 JSON") from exc
         if not isinstance(decoded, dict):
@@ -121,12 +154,8 @@ class BeaconHandler(BaseHTTPRequestHandler):
 
             if method == "GET" and path == "/api/v1/evidence":
                 actor = self._authenticate("viewer")
-                query = parse_qs(parsed.query, keep_blank_values=False)
                 allowed = {"case_id", "camera_id", "q", "tag", "from", "to", "status", "limit", "offset"}
-                unknown = sorted(set(query) - allowed)
-                if unknown:
-                    raise BeaconError(400, "unknown_query_parameters", f"Unsupported query parameters: {', '.join(unknown)}")
-                filters = {key: values[0] for key, values in query.items()}
+                filters = _query_parameters(parsed.query, allowed)
                 self._send_json(200, search_evidence(self.settings, filters, actor))
                 return
 
@@ -137,10 +166,8 @@ class BeaconHandler(BaseHTTPRequestHandler):
 
             if method == "GET" and path == "/api/v1/audit":
                 actor = self._authenticate("admin")
-                query = parse_qs(parsed.query, keep_blank_values=False)
-                if set(query) - {"evidence_id"}:
-                    raise BeaconError(400, "unknown_query_parameters", "Only evidence_id is supported")
-                evidence_id = query.get("evidence_id", [None])[0]
+                query = _query_parameters(parsed.query, {"evidence_id"})
+                evidence_id = query.get("evidence_id")
                 if evidence_id is not None and not re.fullmatch(r"[0-9a-f]{32}", evidence_id):
                     raise BeaconError(400, "invalid_evidence_id", "evidence_id must be a BEACON evidence identifier")
                 self._send_json(200, {"items": audit_events(self.settings, evidence_id, actor)})
@@ -188,6 +215,11 @@ class BeaconHandler(BaseHTTPRequestHandler):
                     return
                 if method == "PUT" and action == "media":
                     actor = self._authenticate("investigator")
+                    if self.headers.get("Transfer-Encoding"):
+                        raise BeaconError(415, "unsupported_transfer_encoding", "Transfer-Encoding is not supported")
+                    content_encoding = self.headers.get("Content-Encoding", "identity").strip().lower()
+                    if content_encoding not in {"", "identity"}:
+                        raise BeaconError(415, "unsupported_content_encoding", "Compressed request bodies are not supported")
                     try:
                         length = int(self.headers.get("Content-Length", ""))
                     except ValueError as exc:
