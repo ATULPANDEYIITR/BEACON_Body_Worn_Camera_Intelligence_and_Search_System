@@ -1,86 +1,208 @@
-# BEACON | Body-Worn Camera Intelligence and Search System
+# BEACON
+## Body-Worn Camera Intelligence and Search System
 
-BEACON is intended to become a controlled evidence catalogue and search system for body-worn camera recordings. Its planned scope is evidence metadata, secure media ingestion, integrity manifests, authorized search, and auditable access.
+BEACON is a controlled evidence catalogue for body-worn camera recordings. It stores evidence metadata, accepts approved media uploads, verifies media against SHA-256 manifests, supports authorized search, and records access in an append-only audit chain.
 
-> **Current repository status: scaffold only.** The default branch currently contains the initial C++ console sample and Python startup sample, together with the delivery plan and progress log. The complete evidence service is not yet published to this repository. Do not use this scaffold to store or process real evidence.
+> **Status: pre-production prototype.** BEACON is not a certified digital-evidence management platform. Do not use real footage, live investigations, or operational case records until the security, identity, governance, backup, and deployment controls in the security model have been independently reviewed and implemented.
 
-## Project direction
+## Scope and safety boundary
 
-The delivery plan is in [PLAN.md](PLAN.md), and the engineering record is in [PROGRESS.md](PROGRESS.md).
+BEACON focuses on evidence handling and retrieval. It does not provide facial recognition, biometric identification, person re-identification, emotion inference, intent inference, or automated suspicion/risk scoring. Media uploads are stored as submitted; the service does not decode, transcode, or forensic-validate video containers.
 
-The intended service will support:
-- Structured evidence metadata, including case, camera, recording time, tags, and location.
-- Controlled media ingestion with upload limits and SHA-256 integrity manifests.
-- Search by case, camera, date range, tags, status, and text.
-- Role-based access and an append-only audit record.
-- Reproducible local and container-based operation.
+## Current capabilities
 
-The design explicitly excludes facial recognition, biometric identification, person re-identification, and automated suspicion scoring.
+- Create evidence records with case ID, camera ID, capture time, title, description, location, and tags.
+- Normalize timezone-aware capture timestamps to UTC.
+- Upload MP4, WebM, or QuickTime media with configurable size limits.
+- Stream uploads to private temporary files, calculate SHA-256, and atomically seal the evidence record.
+- Prevent media replacement and evidence deletion through the API.
+- Search by case, camera, date range, tag, status, and text.
+- Enforce viewer, investigator, and administrator roles using configured bearer API keys.
+- Verify media size and SHA-256 before download or manifest export.
+- Record evidence access and changes in an append-only audit table with a SHA-256 hash chain.
+- Run locally with Python or as a non-root Docker container.
 
-## Current starter setup
+## Architecture
+
+- **HTTP API:** Python standard-library HTTP server in beacon/server.py.
+- **Persistence:** SQLite metadata and audit tables in beacon/store.py.
+- **Media storage:** Local filesystem, separate from the metadata database.
+- **Authentication:** Static API keys mapped to viewer, investigator, or admin roles.
+- **Audit:** Append-only SQL triggers plus a chained event digest.
+- **Runtime:** Python 3.11 or newer. No third-party Python runtime dependencies.
+
+See [API reference](docs/API.md), [security model](docs/SECURITY_MODEL.md), [delivery plan](PLAN.md), and [progress log](PROGRESS.md).
+
+## Quick start: local Python
 
 ### Requirements
 
 - Python 3.11 or newer.
-- CMake 3.20 or newer.
-- A C++17 compiler.
+- No package installation is required.
 
-### Run the Python starter
+### Windows PowerShell
 
-**Windows PowerShell**
-```powershell
-python .\main.py
-```
+Set distinct test-only keys of at least 24 characters, then start the API:
 
-**Linux or macOS**
-```bash
-python3 main.py
-```
+~~~powershell
+$env:BEACON_API_KEYS = '{"local-admin-key-replace-this-32chars":"admin","local-investigator-key-replace-32chars":"investigator","local-viewer-key-replace-this-32chars":"viewer"}'
+$env:BEACON_DATABASE = "data/beacon.sqlite3"
+$env:BEACON_MEDIA_DIR = "data/media"
+python -m beacon
+~~~
 
-### Build the C++ starter
+### Linux or macOS
 
-From the repository root:
+~~~bash
+export BEACON_API_KEYS='{"local-admin-key-replace-this-32chars":"admin","local-investigator-key-replace-32chars":"investigator","local-viewer-key-replace-this-32chars":"viewer"}'
+export BEACON_DATABASE="data/beacon.sqlite3"
+export BEACON_MEDIA_DIR="data/media"
+python3 -m beacon
+~~~
 
-```bash
-cmake -S . -B build
-cmake --build build --config Release
-```
+By default, the server listens only on 127.0.0.1:8080. Stop it with Ctrl+C. The database and media directories are created automatically.
 
-Run the generated executable from the build output directory. On Linux and macOS:
+## Quick start: Docker Compose
 
-```bash
-./build/main
-```
+1. Copy the example environment file to .env.
+2. Replace all three sample API keys with new random values of at least 24 characters.
+3. Build and start the service:
 
-On Windows with a multi-configuration generator:
+~~~powershell
+Copy-Item .env.example .env
+docker compose up --build -d
+~~~
 
-```powershell
-.\build\Release\main.exe
-```
+Check service health:
 
-## Development checks
+~~~powershell
+curl.exe http://127.0.0.1:8080/healthz
+docker compose ps
+docker compose logs -f beacon
+~~~
 
-Run the Python syntax and startup smoke checks:
+The container runs as a non-root user, has a read-only root filesystem, drops Linux capabilities, and uses a persistent named volume for its database and media. The host port is bound to 127.0.0.1 by default. No public network exposure is configured.
 
-```bash
-python -m compileall -q main.py
-python main.py
-```
+Stop the container with:
 
-Run the CMake configure and build commands shown above. GitHub Actions runs these baseline checks for Python 3.11, 3.12, and 3.13.
+~~~powershell
+docker compose down
+~~~
 
-## Configuration and deployment
+The named data volume is retained when the service is stopped. Do not use volume-removal commands unless you deliberately intend to delete stored records and media.
 
-The current scaffold has no application secrets, database, media store, API server, or deployment target. No production deployment is available. Configuration and deployment documentation will be added with the service implementation.
+## API examples
 
-Do not place evidence files, API credentials, or personal information in the repository. Do not expose the current console samples as a network service.
+Replace the example token with a configured investigator key.
 
-## Security and evidence handling
+Create an evidence record:
 
-The future service must be deployed behind TLS, use private media storage, restrict access by role, and record access to evidence. A SHA-256 digest detects changes relative to a trusted manifest, but does not by itself establish legal chain of custody or provide tamper-proof external storage.
+~~~bash
+curl -X POST http://127.0.0.1:8080/api/v1/evidence \
+  -H "Authorization: Bearer YOUR_INVESTIGATOR_KEY" \
+  -H "Content-Type: application/json" \
+  --data '{"case_id":"CASE-2026-001","camera_id":"CAM-014","recorded_at":"2026-12-22T14:05:00+05:30","title":"Incident overview","tags":["incident","scene"]}'
+~~~
 
-Report security concerns through the repository's private vulnerability reporting workflow where available. Do not publish real footage, credentials, or sensitive case information in issues.
+Search:
+
+~~~bash
+curl "http://127.0.0.1:8080/api/v1/evidence?case_id=CASE-2026-001&limit=20" \
+  -H "Authorization: Bearer YOUR_VIEWER_KEY"
+~~~
+
+Upload media using the returned evidence ID:
+
+~~~bash
+curl -X PUT "http://127.0.0.1:8080/api/v1/evidence/YOUR_EVIDENCE_ID/media" \
+  -H "Authorization: Bearer YOUR_INVESTIGATOR_KEY" \
+  -H "Content-Type: video/mp4" \
+  --data-binary @sample.mp4
+~~~
+
+Download the sealed media or request its integrity manifest:
+
+~~~bash
+curl -o evidence.mp4 "http://127.0.0.1:8080/api/v1/evidence/YOUR_EVIDENCE_ID/media" \
+  -H "Authorization: Bearer YOUR_VIEWER_KEY"
+
+curl "http://127.0.0.1:8080/api/v1/evidence/YOUR_EVIDENCE_ID/manifest" \
+  -H "Authorization: Bearer YOUR_VIEWER_KEY"
+~~~
+
+Full endpoint details, permissions, query filters, limits, and error responses are in [docs/API.md](docs/API.md).
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| BEACON_API_KEYS | Required | JSON object mapping unique API keys to viewer, investigator, or admin |
+| BEACON_HOST | 127.0.0.1 | Bind address. Use 0.0.0.0 only behind a controlled container/network boundary |
+| BEACON_PORT | 8080 | API listening port |
+| BEACON_DATABASE | data/beacon.sqlite3 | SQLite database path |
+| BEACON_MEDIA_DIR | data/media | Private media directory |
+| BEACON_MAX_UPLOAD_BYTES | 2147483648 | Maximum upload size, from 1 byte to 20 GiB |
+
+Generate distinct random API keys:
+
+~~~bash
+python -c "import json,secrets; print(json.dumps({secrets.token_urlsafe(32):role for role in ['admin','investigator','viewer']}))"
+~~~
+
+Set the resulting JSON as BEACON_API_KEYS. Never commit .env or real credentials. Rotate keys through your environment configuration and restart the service; there is no built-in key rotation workflow.
+
+## Roles
+
+| Role | Permissions |
+|---|---|
+| viewer | Search, view evidence, download sealed media, export manifests |
+| investigator | Viewer permissions plus create evidence, upload media, and update mutable metadata |
+| admin | Audit event access and audit-chain verification |
+
+The audit actor fingerprint identifies a configured API key, not an individual human operator. Do not treat it as personal attribution.
+
+## Tests and development
+
+Run the standard-library unit and HTTP integration tests:
+
+~~~bash
+python -m compileall -q beacon tests main.py
+python -m unittest discover -s tests -v
+~~~
+
+The suite covers evidence creation, validation, timestamp normalization, search, role enforcement, media ingestion, integrity verification, tampering detection, upload cleanup, audit-chain integrity, duplicate query parameters, and duplicate JSON keys.
+
+GitHub Actions runs the suite on Python 3.11, 3.12, and 3.13, builds the C++17 compatibility sample, and builds the Docker image.
+
+## Data management
+
+The SQLite database and original media are stored separately under the configured paths. The Compose deployment uses the persistent volume named beacon-data. Establish encrypted backups and a tested restore process before operational use. Stop BEACON before making a filesystem-level copy of its SQLite database and media directory so that database and media snapshots remain consistent.
+
+Evidence deletion and media replacement are disabled through the API. Retention, legal hold, disclosure approval, and authorized disposal must be governed by organisational policy and are not automated by this prototype.
+
+## Security and deployment limitations
+
+- The application speaks plain HTTP. Remote access requires a trusted TLS reverse proxy and network access controls.
+- Static API keys do not provide SSO, MFA, named-user identity, device posture, or automated rotation.
+- SQLite and stored media are not encrypted by the application.
+- The audit hash chain is not a tamper-proof external ledger. A privileged database attacker can rewrite the database and recompute the chain.
+- Media content types are allowlisted declarations; video codecs and containers are not decoded or scanned.
+- No malware scanning, retention automation, immutable object storage, distributed deployment, or disaster-recovery orchestration is included.
+- The embedded Python HTTP server is suitable for controlled development and evaluation, not direct public production exposure.
+
+Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) before deploying. A SHA-256 digest and application audit log do not independently establish legal chain of custody or admissibility.
+
+## Troubleshooting
+
+- **BEACON_API_KEYS error:** Provide a valid JSON object with at least one key, a key length of 24 characters or more, and a supported role.
+- **Address already in use:** Change BEACON_PORT and restart the service.
+- **401 Unauthorized:** Check the bearer token and ensure it exactly matches a configured key.
+- **403 Forbidden:** Use a key with the investigator or admin role required by the endpoint.
+- **413 Upload too large:** Increase BEACON_MAX_UPLOAD_BYTES only after reviewing storage capacity and operational policy.
+- **415 Unsupported media type:** Use video/mp4, video/webm, or video/quicktime for uploads.
+- **500 Integrity error:** Treat this as an evidence integrity incident. Preserve the database and media files for investigation; do not overwrite or re-upload the sealed object.
+- **Docker cannot start:** Confirm .env exists and Docker Compose is available. Inspect docker compose logs beacon.
 
 ## License
 
-No license has been added. All rights remain with the respective rights holders.
+No license has been added. All rights remain with their respective rights holders.
