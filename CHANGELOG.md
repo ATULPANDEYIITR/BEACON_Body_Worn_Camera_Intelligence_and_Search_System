@@ -1,12 +1,17 @@
 # Changelog
 
-All notable repository changes are recorded here.
+All notable repository changes are documented here.
 
 ## Unreleased
 
-- Added the BEACON delivery plan and a persistent progress record.
-- Documented the existing starter programs, local build steps, current scope, and implementation status.
-- Added baseline CI checks for the Python and C++ starter projects.
+- Added the BEACON evidence catalogue service with SQLite metadata storage and a versioned HTTP API.
+- Added bearer API keys with viewer, investigator, and admin roles.
+- Added media ingestion, SHA-256 integrity manifests, immutable sealed media, and audit-chain verification.
+- Added strict JSON and query parameter validation, including duplicate input rejection.
+- Added storage and HTTP integration tests.
+- Added a non-root container image, hardened local Compose configuration, and environment example.
+- Expanded README, API, security, and progress documentation.
+- Updated CI to test Python 3.11-3.13, build the C++17 compatibility sample, and build the container image.
 
 ## Initial repository state
 
