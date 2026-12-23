@@ -1,9 +1,6 @@
-"""
-BEACON_Body_Worn_Camera_Intelligence_and_Search_System
-"""
+"""Compatibility entry point. Start the BEACON API with `python main.py`."""
 
-def main():
-    print("Project initialized successfully.")
+from beacon.server import main
 
 
 if __name__ == "__main__":
